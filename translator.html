@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Language Translation Tool</title>
+<style>
+  :root { --bg:#eef2fb; --card:#fff; --ink:#17213a; --line:#c5cee3; --accent:#2747b8; --out:#fff4c7; color-scheme:light; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#10162a; --card:#1a2340; --ink:#eef1fa; --line:#38446b; --accent:#8fa8ff; --out:#33301f; color-scheme:dark; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:24px 16px; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif; }
+  main { max-width:900px; margin:auto; }
+  h1 { font-size:1.8rem; margin:0 0 20px; }
+  .panes { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:16px; }
+  .pane { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; display:flex; flex-direction:column; gap:10px; }
+  .pane.result { background:var(--out); }
+  select, input, button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:8px 12px; }
+  button { cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:var(--card); font-weight:600; }
+  button:disabled { opacity:.6; cursor:wait; }
+  textarea { width:100%; min-height:180px; resize:vertical; border:0; background:transparent; color:inherit; font:1.2rem/1.6 system-ui, sans-serif; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px; }
+  .pane .row { margin-top:0; }
+  #status { min-height:1.5em; }
+  details { margin-top:16px; }
+  details input { flex:1; min-width:200px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Language Translation Tool</h1>
+
+  <div class="panes">
+    <section class="pane">
+      <select id="from" aria-label="Source language"></select>
+      <textarea id="input" maxlength="2000" placeholder="Type or paste text here" aria-label="Text to translate"></textarea>
+      <div class="row">
+        <button id="speakIn">Listen</button>
+        <span id="count">0 / 2000</span>
+      </div>
+    </section>
+    <section class="pane result">
+      <select id="to" aria-label="Target language"></select>
+      <textarea id="output" readonly placeholder="Translation appears here" aria-label="Translation"></textarea>
+      <div class="row">
+        <button id="copy">Copy</button>
+        <button id="speakOut">Listen</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="row">
+    <button id="translate" class="primary">Translate</button>
+    <button id="swap">Swap languages</button>
+    <span id="status" role="status"></span>
+  </div>
+
+  <details>
+    <summary>Use Microsoft Translator (optional)</summary>
+    <p>Enter your Azure key and region. If the key is blank, the free MyMemory API is used.</p>
+    <div class="row">
+      <input id="key" type="password" placeholder="Azure Translator key">
+      <input id="region" placeholder="Region, e.g. centralindia">
+    </div>
+  </details>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+
+// [name, MyMemory code, Microsoft code, speech code]
+const LANGS = [
+  ["English","en","en","en-US"], ["Hindi","hi","hi","hi-IN"], ["Marathi","mr","mr","mr-IN"],
+  ["Bengali","bn","bn","bn-IN"], ["Tamil","ta","ta","ta-IN"], ["Telugu","te","te","te-IN"],
+  ["Gujarati","gu","gu","gu-IN"], ["Urdu","ur","ur","ur-PK"], ["Spanish","es","es","es-ES"],
+  ["French","fr","fr","fr-FR"], ["German","de","de","de-DE"], ["Arabic","ar","ar","ar-SA"],
+  ["Japanese","ja","ja","ja-JP"], ["Chinese (Simplified)","zh-CN","zh-Hans","zh-CN"]
+];
+
+LANGS.forEach(([name], i) => {
+  $("from").add(new Option(name, i));
+  $("to").add(new Option(name, i));
+});
+$("to").value = 1;
+
+const status = msg => $("status").textContent = msg;
+
+// MyMemory accepts at most 500 bytes per request, so split long text
+function chunks(text, limit = 450) {
+  const enc = new TextEncoder();
+  const parts = [];
+  let current = "";
+  for (const word of text.split(/(\s+)/)) {
+    for (const piece of enc.encode(word).length > limit ? [...word] : [word]) {
+      if (enc.encode(current + piece).length > limit) {
+        parts.push(current);
+        current = "";
+      }
+      current += piece;
+    }
+  }
+  parts.push(current);
+  return parts.filter(p => p.trim());
+}
+
+async function myMemory(text, from, to) {
+  const results = [];
+  for (const part of chunks(text)) {
+    const url = "https://api.mymemory.translated.net/get?" +
+      new URLSearchParams({ q: part, langpair: `${from}|${to}` });
+    const res = await fetch(url);
+    const data = await res.json();
+    if (!res.ok || Number(data.responseStatus) !== 200)
+      throw new Error(data.responseDetails || `Request failed (${res.status})`);
+    results.push(data.responseData.translatedText);
+  }
+  return results.join(" ");
+}
+
+async function microsoft(text, from, to, key, region) {
+  const url = "https://api.cognitive.microsofttranslator.com/translate?" +
+    new URLSearchParams({ "api-version": "3.0", from, to });
+  const headers = { "Ocp-Apim-Subscription-Key": key, "Content-Type": "application/json" };
+  if (region) headers["Ocp-Apim-Subscription-Region"] = region;
+  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify([{ Text: text }]) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error?.message || `Request failed (${res.status})`);
+  return data[0].translations[0].text;
+}
+
+async function translate() {
+  const text = $("input").value.trim();
+  const from = LANGS[$("from").value], to = LANGS[$("to").value];
+  if (!text) return status("Enter some text first.");
+  if (from === to) return status("Choose two different languages.");
+
+  $("translate").disabled = true;
+  $("output").value = "";
+  status("Translating…");
+  try {
+    const key = $("key").value.trim();
+    $("output").value = key
+      ? await microsoft(text, from[2], to[2], key, $("region").value.trim())
+      : await myMemory(text, from[1], to[1]);
+    status("Translated.");
+  } catch (err) {
+    status("Translation failed: " + err.message);
+  } finally {
+    $("translate").disabled = false;
+  }
+}
+
+function speak(text, lang) {
+  if (!text) return status("There is no text to read.");
+  if (!window.speechSynthesis) return status("This browser cannot read text aloud.");
+  speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = lang;
+  speechSynthesis.speak(utterance);
+}
+
+$("translate").onclick = translate;
+$("input").oninput = () => $("count").textContent = `${$("input").value.length} / 2000`;
+$("input").onkeydown = e => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !$("translate").disabled) translate();
+};
+$("swap").onclick = () => {
+  [$("from").value, $("to").value] = [$("to").value, $("from").value];
+  if ($("output").value) {
+    $("input").value = $("output").value.slice(0, 2000);
+    $("output").value = "";
+    $("input").oninput();
+  }
+};
+$("copy").onclick = async () => {
+  if (!$("output").value) return status("There is nothing to copy yet.");
+  try {
+    await navigator.clipboard.writeText($("output").value);
+    status("Copied.");
+  } catch {
+    $("output").select();
+    status("Press Ctrl+C to copy the selected text.");
+  }
+};
+$("speakIn").onclick = () => speak($("input").value, LANGS[$("from").value][3]);
+$("speakOut").onclick = () => speak($("output").value, LANGS[$("to").value][3]);
+</script>
+</body>
+</html>
